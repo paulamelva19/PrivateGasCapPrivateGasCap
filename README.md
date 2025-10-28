@@ -1,130 +1,99 @@
-# Secret Bonus Payout · Zama FHEVM
+# Private Gas Cap · Zama FHEVM
 
-Privacy-preserving bonus allocation on-chain. Employees submit **encrypted KPIs**; the contract returns an **encrypted bonus amount** that only the employee can decrypt via Zama’s Relayer SDK. Policy thresholds and bonus values are kept encrypted on-chain.
+**Protect business logic with a secret gas threshold.** This dApp demonstrates how to gate on-chain actions by comparing the transaction's `gasleft()` **privately** against an **encrypted** cap. Users can pre-check eligibility and decrypt the verdict locally; only if the precheck is OK does the owner issue a signed **Pass** (EIP‑712) that authorizes the guarded action. The secret cap value itself is never revealed on-chain.
 
-> **Network**: Sepolia
-> **Contract (deployed)**: `0x13274eA87Db740ca19f1d85B8c0c6aDf90a0a4EB`
-> **Frontend entry**: `frontend/public/bonus.html`
-> **Relayer SDK**: `@zama-fhe/relayer-sdk` v0.2.0
-> **Solidity**: `0.8.24` (recommended: `viaIR: true`, optimizer enabled)
+## ✨ Features
 
----
-
-## Overview
-
-**Secret Bonus Payout** implements a private bonus workflow on Zama FHEVM:
-
-* **Owner** uploads a global **encrypted policy**: `minQuality (u8)`, `minVelocity (u8)`, `minImpact (u8)`, `bonusYes (u32)`, `bonusNo (u32)`.
-* **Employee** submits encrypted KPIs (`quality`, `velocity`, `impact`).
-* Contract computes: `cond = (q≥minQ) && (v≥minV) && (i≥minI)` → `bonus = cond ? bonusYes : bonusNo`.
-* Only the **employee (msg.sender)** gets decrypt rights to the encrypted `bonus` using **userDecrypt (EIP‑712)**.
+* **Encrypted gas cap** — Admin stores the gas threshold as an `euint32`. The value is invisible; only a handle is public.
+* **Private precheck** — Users call `precheckGas()`; the contract emits an **encrypted verdict** `(gasleft ≤ cap)` and the user decrypts it locally (Relayer SDK `userDecrypt`).
+* **Guarded execution** — Actual effect requires an **owner‑signed Pass** (EIP‑712). The owner issues a Pass only when the precheck returns OK, thus enforcing policy without revealing the cap.
+* **No FHE branching leaks** — We avoid plain branching on ciphertext. The encrypted verdict is only used off‑chain to decide whether to issue the Pass.
+* **Developer shortcuts** — Plain setter `setCapPlain(uint32)` for rapid testing; optional `makeCapPublic()` for demos.
 
 ---
 
-## Core Features
+## 🧱 Smart Contract Overview
 
-* 🔒 All sensitive values are encrypted (`euint8`, `euint32`) using official Zama Solidity library.
-* 🎯 Binary policy check with private result; no KPIs or thresholds are revealed.
-* 🔐 Access control via `FHE.allow` (employee-only decryption) and `FHE.allowThis` for reuse.
-* 🧪 Dev helpers: plain policy setter and public decrypt flags (for demos).
+Contract: `PrivateGasCap.sol`
 
----
+* `setCapEncrypted(externalEuint32 capExt, bytes proof)` — Store the secret cap encrypted (production path).
+* `setCapPlain(uint32)` — Dev‑only plain setter.
+* `getCapHandle()` — Returns the bytes32 handle of the encrypted cap.
+* `makeCapPublic()` — Mark the cap ciphertext publicly decryptable (demo/audit only).
+* `precheckGas() → ebool` — Emits `GasPrechecked(caller, verdictHandle, snapshotGasLeft)`. Users decrypt `verdictHandle` via `userDecrypt`.
+* `guardedExecute(uint256 deadline, uint8 v, bytes32 r, bytes32 s)` — Checks an **owner** EIP‑712 signature (the **Pass**) over `(contractAddr, caller, nonce, deadline)` and emits `GuardedExecuted` if valid. Uses per‑address nonces to prevent replay.
 
-## Contract
+**Library usage:**
 
-**File**: `contracts/SecretBonusPayout.sol`
-
-**Key storage**
-
-```solidity
-// thresholds
- euint8  _minQuality;
- euint8  _minVelocity;
- euint8  _minImpact;
-// bonus amounts
- euint32 _bonusYes;
- euint32 _bonusNo;
- bool    _policyExists;
-```
-
-**Main functions**
-
-* `setPolicyEncrypted(minQ, minV, minI, bonusYes, bonusNo, proof)` — owner sets **encrypted** policy using Relayer SDK handles + proof.
-* `setPolicyPlain(minQ, minV, minI, bonusYes, bonusNo)` — converts clear values to encrypted on-chain (dev only).
-* `makePolicyPublic()` — optional demo: mark policy ciphertexts publicly decryptable.
-* `getPolicyHandles()` — return `bytes32` handles for audits/UI.
-* `evaluateKPIs(quality, velocity, impact, proof)` — returns encrypted `u32` bonus; **only employee** can decrypt.
-
-**Events**
-
-* `PolicyUpdated(minQualityH, minVelocityH, minImpactH, bonusYesH, bonusNoH)`
-* `BonusComputed(employee, bonusHandle)`
-
-**Implementation notes**
-
-* Conditional selection uses `FHE.select(cond, _bonusYes, _bonusNo)` (no `cmux`).
-* Avoid FHE ops in view/pure. Expose only handles via `FHE.toBytes32`.
+* Official Zama FHE Solidity: `import { FHE, ebool, euint32, externalEuint32 } from "@fhevm/solidity/lib/FHE.sol"`
+* Network config: `import { SepoliaConfig } from "@fhevm/solidity/config/ZamaConfig.sol"`
 
 ---
 
-## Usage Guide
+## 🖥️ Frontend
 
-### Admin (Owner)
+Single‑file HTML located at **`frontend/public/index.html`** 
 
-1. **Connect** wallet (Sepolia). The app will bootstrap Relayer.
-2. Enter thresholds and bonus values. Click **Set Encrypted Policy**.
-3. Optionally call **Make Policy Public** for demo/audit.
-4. Use **Policy handles** section for visibility/debug.
-
-### Employee
-
-1. **Connect** with your wallet.
-2. Enter your KPIs (Quality, Velocity, Impact).
-3. Click **Submit Encrypted KPIs**. The UI will:
-
-   * Encrypt inputs (`createEncryptedInput → add8/add8/add8 → encrypt`).
-   * Send handles + `proof` to `evaluateKPIs`.
-   * Read `BonusComputed` event, pick `bonusHandle`.
-   * Request **userDecrypt** with EIP‑712 signature → display `$ bonus`.
+* **Wallet connect** (Ethers v6)
+* **Relayer SDK 0.2.0** for `userDecrypt`
+* **Private precheck** UI: runs `precheckGas()` and decrypts verdict (OK / OVER CAP)
+* **Admin (dev)**: `Install Dev Cap` → calls `setCapPlain`
+* **Pass (owner)**: issue EIP‑712 Pass (sign typed data) for a caller and deadline, then **Execute** via `guardedExecute()`
 
 ---
 
-## Environment Variables
+## ⚙️ Installation & Run
 
-For Hardhat:
+> Requires Node 18+, a browser wallet (MetaMask), and access to Zama test relayer.
 
 ```bash
-SEPOLIA_RPC=https://sepolia.infura.io/v3/<key>
-DEPLOYER_PK=0x<private_key>
-ETHERSCAN_API_KEY=<optional>
+# 1) Install deps (if you use a bundler project; not needed for the static HTML demo)
+npm i
+
+# 2) Serve the static frontend (any static server). Examples:
+# Using npm's http-server
+npx http-server ./frontend/public -p 8080
+# or with vite (optional)
+npx vite --root frontend/public --port 5173 --strictPort
+
+# 3) Open in browser
+http://localhost:8080/   # or the vite URL
 ```
 
-If you move to a bundled frontend (Vite/React), add:
+**Important:** the HTML includes the headers required for Relayer WASM workers:
+`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. When hosting, make sure your server sends these (the static file sets them via meta tags for modern browsers).
 
-```bash
-VITE_RELAYER_URL=https://relayer.testnet.zama.cloud
-VITE_CONTRACT_ADDRESS=0x13274eA87Db740ca19f1d85B8c0c6aDf90a0a4EB
+---
+
+## 🔑 How to Use (Quick Walkthrough)
+
+1. **Connect wallet** (`Link Wallet`). Ensure **Sepolia**. Owner is shown in the header.
+2. **(Optional/dev) Set cap** — owner enters a `uint32` value and clicks **Install Dev Cap**.
+3. **Private precheck** — click **Run Encrypted Precheck**.
+
+   * The page will show `gasleft()` snapshot and decrypt the verdict:
+
+     * `OK ✅` → You can request a Pass from the owner.
+     * `OVER CAP ❌` → Lower gas consumption or ask owner to raise cap (in prod: encrypted setter).
+4. **Issue Pass** (owner) — set a `deadline` (Unix seconds) and click **Issue Pass to Me** or **Copy Signature JSON** to share with a user.
+5. **Execute** — paste the `{ v, r, s, deadline }` JSON and press **guardedExecute()**. Success prints “Guarded action executed ✓”.
+
+---
+
+
+## 📦 Project Structure
+
+```
+frontend/
+  public/
+    index.html   # entry point for the dApp UI (was gascap.html)
+contracts/
+  PrivateGasCap.sol
+hardhat.config.ts | .js
+scripts/
 ```
 
----
 
-## Troubleshooting
-
-* **`Policy not set`** — call `setPolicyEncrypted` (or `setPolicyPlain` for dev) as **owner** first.
-* **WASM/Relayer errors** — ensure COOP/COEP meta tags are present and call `await initSDK()` before `createInstance(...)`.
-* **Decryption fails** — only the **employee (msg.sender)** can decrypt. Confirm your address and the EIP‑712 signature parameters (contract list includes this contract address).
-* **Compilation issues** — enable `viaIR: true` and optimizer; avoid adding FHE ops in view/pure.
-
----
-
-## Security
-
-* Do not log plaintext KPI/bonus data in the UI.
-* Keep `@zama-fhe/relayer-sdk` pinned to `0.2.0` for reproducibility.
-* Review and audit before production use.
-
----
-
-## License
+## 📄 License
 
 MIT — see `LICENSE`.
